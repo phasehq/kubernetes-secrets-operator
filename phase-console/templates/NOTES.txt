@@ -22,7 +22,7 @@ To learn more about the deployment, try:
   - `helm get all {{ .Release.Name }}`
 
 🙋 Need help?: https://slack.phase.dev
-💻 Bug reports / feature requests: https://github.com/phasehq/console
+💻 Bug reports / feature requests: https://github.com/phasehq/phase
 
 {{- if .Values.ingress.enabled }}
 You can access the application at:

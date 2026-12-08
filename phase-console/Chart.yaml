@@ -9,7 +9,7 @@ keywords:
   - deployment
 home: https://github.com/phasehq/kubernetes-secrets-operator
 sources:
-  - https://github.com/phasehq/console
+  - https://github.com/phasehq/phase
 maintainers:
   - name: Nimish
     email: nimish@phase.dev

@@ -45,7 +45,7 @@ helm repo add phase https://helm.phase.dev && helm repo update
 Install the Phase Secrets Operator:
 
 ```fish
-helm install phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v2.0.2
+helm install phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
 ```
 
     It's best practice to specify the version in production environments to avoid
@@ -248,24 +248,26 @@ Then upgrade the release:
 
 ```fish
 helm repo update phase
-helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v2.0.2
+helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
 ```
 
 If you miss one, its Secrets are not deleted. They stop receiving updates until you make one of the changes above.
 
-### Upgrading from v1 to v2
+### Upgrading from v1 to v3
 
-Helm does not upgrade CRDs automatically. Apply the v2 CRD from the chart `crds/` directory before upgrading:
+First check for `PhaseSecret` resources that use other namespaces, as described in [Upgrading from v2 to v3](#upgrading-from-v2-to-v3). The same steps work on v1.
+
+Helm does not upgrade CRDs automatically. Apply the v3 CRD from the chart `crds/` directory before upgrading:
 
 ```fish
-kubectl apply -f https://raw.githubusercontent.com/phasehq/kubernetes-secrets-operator/v2.0.2/phase-kubernetes-operator/crds/crd-template.yaml
+kubectl apply -f https://raw.githubusercontent.com/phasehq/kubernetes-secrets-operator/v3.0.0/phase-kubernetes-operator/crds/crd-template.yaml
 ```
 
 Upgrade the release:
 
 ```fish
 helm repo update phase
-helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v2.0.2
+helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
 ```
 
 Existing managed Secrets are preserved and the Go operator performs one full resync on startup. Existing v1 `PhaseSecret` resources may still have the legacy Kopf finalizer; remove it once after upgrading so future deletes do not hang:

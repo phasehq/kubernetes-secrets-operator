@@ -81,7 +81,7 @@ spec:
                               description: The name of the Kubernetes Secret.
                               type: string
                             secretNamespace:
-                              description: The namespace where the Kubernetes Secret is located.
+                              description: The namespace where the Kubernetes Secret is located. Defaults to the namespace of the PhaseSecret. Any other namespace is refused unless a cluster admin has allowed it with PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM.
                               type: string
                 phaseHost:
                   description: Phase host to pull secrets from.
@@ -99,7 +99,7 @@ spec:
                         description: The name of the Kubernetes Secret.
                         type: string
                       secretNamespace:
-                        description: The namespace where the Kubernetes Secret is located.
+                        description: The namespace where the Kubernetes Secret is located. Defaults to the namespace of the PhaseSecret. Any other namespace is refused unless a cluster admin has allowed it with PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM.
                         type: string
                       secretType:
                         description: The type of the Kubernetes Secret.

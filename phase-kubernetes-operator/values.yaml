@@ -31,6 +31,12 @@ operator:
     PHASE_OPERATOR_HTTP_RETRIES: "5"
     PHASE_OPERATOR_HTTP_BACKOFF: "1"
     PHASE_OPERATOR_MAX_CONCURRENT_RECONCILES: "4"
+    # A PhaseSecret can only reference Secrets in its own namespace. To let PhaseSecrets in
+    # certain namespaces reference Secrets anywhere in the cluster, list those namespaces
+    # here, separated by spaces or commas ("*" for all). Anyone who can create a PhaseSecret
+    # in a listed namespace can use and overwrite Secrets in every namespace, so only list
+    # namespaces that are restricted to cluster admins.
+    PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM: ""
   resources:
     limits:
       cpu: 200m

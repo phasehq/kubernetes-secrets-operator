@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -45,6 +46,10 @@ const (
 	redeployTimestamp          = "phase.autoredeploy.timestamp"
 	serviceTokenSecretDataKey  = "token"
 	onSecretReferenceErrorWarn = "Warn"
+
+	// AllowCrossNamespaceFromEnv lists the namespaces whose PhaseSecrets may reference
+	// Secrets in other namespaces.
+	AllowCrossNamespaceFromEnv = "PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM"
 )
 
 type PhaseClient interface {
@@ -60,6 +65,9 @@ type PhaseSecretReconciler struct {
 	Recorder                record.EventRecorder
 	JitterRatio             float64
 	MaxConcurrentReconciles int
+	// CrossNamespaceFrom holds the namespaces whose PhaseSecrets may reference Secrets in
+	// other namespaces ("*" for all). Every other PhaseSecret is confined to its own.
+	CrossNamespaceFrom map[string]bool
 }
 
 func NewPhaseSecretReconciler(k8sClient client.Client, scheme *runtime.Scheme) *PhaseSecretReconciler {
@@ -84,9 +92,23 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	requeueAfter := r.requeueAfter(pollingInterval(ps.Spec.PollingInterval))
 	result := ctrl.Result{RequeueAfter: requeueAfter}
 
+	// Drop refused references up front. This runs on every poll, so a refusal stays visible
+	// in the PhaseSecret's events, and it does not hold back the sync checkpoint below.
+	refs := make([]phasev1.ManagedSecretReference, 0, len(ps.Spec.ManagedSecretReferences))
+	for _, ref := range ps.Spec.ManagedSecretReferences {
+		if err := r.checkNamespace(&ps, ref.SecretNamespace, ref.SecretName); err != nil {
+			logger.Error(err, "skipping managed secret")
+			continue
+		}
+		refs = append(refs, ref)
+	}
+
 	token, err := r.serviceToken(ctx, &ps)
 	if err != nil {
 		logger.Error(err, "failed to read service token secret")
+		return result, nil
+	}
+	if len(refs) == 0 {
 		return result, nil
 	}
 
@@ -134,7 +156,7 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	changedSecretNames := make([]string, 0, len(ps.Spec.ManagedSecretReferences))
 	var refErrs []error
-	for _, ref := range ps.Spec.ManagedSecretReferences {
+	for _, ref := range refs {
 		secretName := ref.SecretName
 		if secretName == "" {
 			refErrs = append(refErrs, fmt.Errorf("managedSecretReferences entry has empty secretName"))
@@ -188,7 +210,7 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// poll retries the failures instead of treating the environment as fully synced.
 	if len(refErrs) > 0 {
 		logger.Info("PhaseSecret sync completed with errors; checkpoint not advanced",
-			"managedSecretCount", len(ps.Spec.ManagedSecretReferences), "failed", len(refErrs), "changed", len(changedSecretNames))
+			"managedSecretCount", len(refs), "failed", len(refErrs), "changed", len(changedSecretNames))
 		return result, nil
 	}
 
@@ -196,8 +218,31 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return result, err
 	}
 
-	logger.Info("PhaseSecret sync complete", "managedSecretCount", len(ps.Spec.ManagedSecretReferences), "changed", len(changedSecretNames), "nextSyncAfter", requeueAfter.String())
+	logger.Info("PhaseSecret sync complete", "managedSecretCount", len(refs), "changed", len(changedSecretNames), "nextSyncAfter", requeueAfter.String())
 	return result, nil
+}
+
+// checkNamespace refuses a Secret outside the PhaseSecret's own namespace, unless that
+// namespace is listed in CrossNamespaceFrom. The operator's RBAC spans the cluster, so this
+// is what keeps a PhaseSecret within the reach of whoever created it. Call it before
+// touching the Secret, so that a refusal reveals nothing about it.
+func (r *PhaseSecretReconciler) checkNamespace(ps *phasev1.PhaseSecret, namespace, name string) error {
+	if namespace == "" || namespace == ps.Namespace || r.CrossNamespaceFrom[ps.Namespace] || r.CrossNamespaceFrom["*"] {
+		return nil
+	}
+	err := fmt.Errorf("refusing Secret %s/%s: a PhaseSecret can only reference Secrets in its own namespace (%s) unless that namespace is listed in %s",
+		namespace, name, ps.Namespace, AllowCrossNamespaceFromEnv)
+	r.emitWarning(ps, "CrossNamespaceReferenceDenied", err.Error())
+	return err
+}
+
+// ParseNamespaces parses a comma- or space-separated list of namespaces.
+func ParseNamespaces(list string) map[string]bool {
+	namespaces := map[string]bool{}
+	for _, ns := range strings.FieldsFunc(list, func(c rune) bool { return c == ',' || unicode.IsSpace(c) }) {
+		namespaces[ns] = true
+	}
+	return namespaces
 }
 
 func (r *PhaseSecretReconciler) emitWarning(ps *phasev1.PhaseSecret, reason, message string) {
@@ -242,6 +287,9 @@ func (r *PhaseSecretReconciler) serviceToken(ctx context.Context, ps *phasev1.Ph
 		if ref.SecretNamespace != "" {
 			namespace = ref.SecretNamespace
 		}
+	}
+	if err := r.checkNamespace(ps, namespace, name); err != nil {
+		return "", err
 	}
 
 	var secret corev1.Secret

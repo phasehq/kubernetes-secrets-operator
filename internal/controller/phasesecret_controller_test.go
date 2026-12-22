@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +14,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	phasev1 "github.com/phasehq/kubernetes-secrets-operator/api/v1alpha1"
 	"github.com/phasehq/kubernetes-secrets-operator/internal/syncstate"
@@ -62,7 +65,7 @@ func TestReconcileCreatesSecretRedeploysAndSkipsUnchanged(t *testing.T) {
 	}
 
 	var secret corev1.Secret
-	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "managed", Namespace: "secrets-a"}, &secret); err != nil {
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "managed", Namespace: "app-a"}, &secret); err != nil {
 		t.Fatalf("managed secret was not created: %v", err)
 	}
 	if string(secret.Data["API_KEY"]) != "secret" {
@@ -129,7 +132,7 @@ func TestSpecChangeForcesSyncAndMetadataOnlyUpdate(t *testing.T) {
 	}
 
 	var secret corev1.Secret
-	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "managed", Namespace: "secrets-a"}, &secret); err != nil {
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "managed", Namespace: "app-a"}, &secret); err != nil {
 		t.Fatalf("managed secret get error = %v", err)
 	}
 	if secret.Labels["argocd.argoproj.io/secret-type"] != "cluster" {
@@ -265,8 +268,8 @@ func TestReconcileContinuesPastFailingManagedReference(t *testing.T) {
 	ps := testPhaseSecret()
 	// The first reference fails to write; the second must still sync.
 	ps.Spec.ManagedSecretReferences = []phasev1.ManagedSecretReference{
-		{SecretName: "boom", SecretNamespace: "secrets-a", SecretType: string(corev1.SecretTypeOpaque)},
-		{SecretName: "good", SecretNamespace: "secrets-a", SecretType: string(corev1.SecretTypeOpaque)},
+		{SecretName: "boom", SecretNamespace: "app-a", SecretType: string(corev1.SecretTypeOpaque)},
+		{SecretName: "good", SecretNamespace: "app-a", SecretType: string(corev1.SecretTypeOpaque)},
 	}
 	phase := &fakePhaseClient{
 		updatedAt: time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC),
@@ -282,11 +285,11 @@ func TestReconcileContinuesPastFailingManagedReference(t *testing.T) {
 	}
 
 	var good corev1.Secret
-	if err := base.Get(ctx, types.NamespacedName{Name: "good", Namespace: "secrets-a"}, &good); err != nil {
+	if err := base.Get(ctx, types.NamespacedName{Name: "good", Namespace: "app-a"}, &good); err != nil {
 		t.Fatalf("second managed secret was blocked by the first failure: %v", err)
 	}
 	var boom corev1.Secret
-	if err := base.Get(ctx, types.NamespacedName{Name: "boom", Namespace: "secrets-a"}, &boom); err == nil {
+	if err := base.Get(ctx, types.NamespacedName{Name: "boom", Namespace: "app-a"}, &boom); err == nil {
 		t.Fatal("failing managed secret should not have been created")
 	}
 
@@ -296,6 +299,115 @@ func TestReconcileContinuesPastFailingManagedReference(t *testing.T) {
 	}
 	if phase.getCalls != 2 {
 		t.Fatalf("checkpoint should not advance while a reference fails; full fetches = %d, want 2", phase.getCalls)
+	}
+}
+
+func TestCrossNamespaceReferences(t *testing.T) {
+	tests := []struct {
+		name            string
+		allowFrom       string
+		tokenNamespace  string
+		targetNamespace string
+		wantSynced      bool
+	}{
+		{name: "own namespace", tokenNamespace: "app-a", targetNamespace: "app-a", wantSynced: true},
+		{name: "target elsewhere", tokenNamespace: "app-a", targetNamespace: "app-b"},
+		{name: "token elsewhere", tokenNamespace: "app-b", targetNamespace: "app-a"},
+		{name: "listing the referenced namespace grants nothing", allowFrom: "app-b", tokenNamespace: "app-b", targetNamespace: "app-b"},
+		{name: "listed namespace", allowFrom: "platform, app-a", tokenNamespace: "app-b", targetNamespace: "app-b", wantSynced: true},
+		{name: "wildcard", allowFrom: "*", tokenNamespace: "app-b", targetNamespace: "app-b", wantSynced: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := testScheme(t)
+			ps := testPhaseSecret()
+			ps.Spec.Authentication = &phasev1.Authentication{ServiceToken: &phasev1.ServiceTokenAuthentication{
+				ServiceTokenSecretReference: &phasev1.ServiceTokenSecretReference{SecretName: "phase-service-token", SecretNamespace: tt.tokenNamespace},
+			}}
+			ps.Spec.ManagedSecretReferences[0].SecretNamespace = tt.targetNamespace
+			existing := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "managed", Namespace: tt.targetNamespace},
+				Type:       corev1.SecretTypeOpaque,
+				Data:       map[string][]byte{"API_KEY": []byte("old")},
+			}
+			base := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(&ps, existing, tokenSecret(tt.tokenNamespace, "phase-service-token")).Build()
+			k8sClient := interceptor.NewClient(base, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if !tt.wantSynced && key.Namespace != ps.Namespace {
+						t.Errorf("read %s despite refusing it", key)
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+			phase := &fakePhaseClient{updatedAt: time.Now(), secrets: map[string]string{"API_KEY": "new"}}
+			recorder := record.NewFakeRecorder(10)
+			reconciler := testReconciler(k8sClient, scheme, phase, t.TempDir())
+			reconciler.Recorder = recorder
+			reconciler.CrossNamespaceFrom = ParseNamespaces(tt.allowFrom)
+
+			if _, err := reconciler.Reconcile(ctx, requestFor(ps)); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+
+			var got corev1.Secret
+			if err := base.Get(ctx, client.ObjectKeyFromObject(existing), &got); err != nil {
+				t.Fatalf("managed secret get error = %v", err)
+			}
+			if synced := string(got.Data["API_KEY"]) == "new"; synced != tt.wantSynced {
+				t.Errorf("synced = %t, want %t", synced, tt.wantSynced)
+			}
+			if tt.wantSynced {
+				return
+			}
+			if phase.metaCalls != 0 || phase.getCalls != 0 {
+				t.Errorf("Phase was called for a refused reference: meta:%d get:%d", phase.metaCalls, phase.getCalls)
+			}
+			select {
+			case event := <-recorder.Events:
+				if !strings.Contains(event, "CrossNamespaceReferenceDenied") {
+					t.Errorf("event = %q, want CrossNamespaceReferenceDenied", event)
+				}
+			default:
+				t.Error("no event was recorded for the refused reference")
+			}
+		})
+	}
+}
+
+func TestRefusedReferenceDoesNotBlockTheRest(t *testing.T) {
+	ctx := context.Background()
+	scheme := testScheme(t)
+	ps := testPhaseSecret()
+	ps.Spec.ManagedSecretReferences = append(ps.Spec.ManagedSecretReferences,
+		phasev1.ManagedSecretReference{SecretName: "managed", SecretNamespace: "app-b"})
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&ps, tokenSecret("app-a", "phase-service-token")).Build()
+	phase := &fakePhaseClient{updatedAt: time.Now(), secrets: map[string]string{"API_KEY": "secret"}}
+	recorder := record.NewFakeRecorder(10)
+	reconciler := testReconciler(k8sClient, scheme, phase, t.TempDir())
+	reconciler.Recorder = recorder
+
+	for range 2 {
+		if _, err := reconciler.Reconcile(ctx, requestFor(ps)); err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+	}
+
+	var secret corev1.Secret
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "managed", Namespace: "app-a"}, &secret); err != nil {
+		t.Errorf("permitted reference was not synced: %v", err)
+	}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: "managed", Namespace: "app-b"}, &secret); err == nil {
+		t.Error("refused reference was written")
+	}
+	// The refusal is reported on every poll but must not force a full fetch each time.
+	if len(recorder.Events) != 2 {
+		t.Errorf("events = %d, want one per reconcile", len(recorder.Events))
+	}
+	if phase.getCalls != 1 {
+		t.Errorf("full fetches = %d, want 1", phase.getCalls)
 	}
 }
 
@@ -360,7 +472,7 @@ func testPhaseSecret() phasev1.PhaseSecret {
 			ManagedSecretReferences: []phasev1.ManagedSecretReference{
 				{
 					SecretName:      "managed",
-					SecretNamespace: "secrets-a",
+					SecretNamespace: "app-a",
 					SecretType:      string(corev1.SecretTypeOpaque),
 				},
 			},

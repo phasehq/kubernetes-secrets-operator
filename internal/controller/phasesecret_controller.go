@@ -68,6 +68,10 @@ type PhaseSecretReconciler struct {
 	// CrossNamespaceFrom holds the namespaces whose PhaseSecrets may reference Secrets in
 	// other namespaces ("*" for all). Every other PhaseSecret is confined to its own.
 	CrossNamespaceFrom map[string]bool
+	// RefusalRecorder reports refused references. They repeat on every poll, and Kubernetes
+	// rate limits events per source and object, so sharing Recorder's source would crowd out
+	// the PhaseSecret's other warnings.
+	RefusalRecorder record.EventRecorder
 }
 
 func NewPhaseSecretReconciler(k8sClient client.Client, scheme *runtime.Scheme) *PhaseSecretReconciler {
@@ -232,7 +236,9 @@ func (r *PhaseSecretReconciler) checkNamespace(ps *phasev1.PhaseSecret, namespac
 	}
 	err := fmt.Errorf("refusing Secret %s/%s: a PhaseSecret can only reference Secrets in its own namespace (%s) unless that namespace is listed in %s",
 		namespace, name, ps.Namespace, AllowCrossNamespaceFromEnv)
-	r.emitWarning(ps, "CrossNamespaceReferenceDenied", err.Error())
+	if r.RefusalRecorder != nil {
+		r.RefusalRecorder.Event(ps, corev1.EventTypeWarning, "CrossNamespaceReferenceDenied", err.Error())
+	}
 	return err
 }
 

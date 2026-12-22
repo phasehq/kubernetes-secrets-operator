@@ -344,7 +344,7 @@ func TestCrossNamespaceReferences(t *testing.T) {
 			phase := &fakePhaseClient{updatedAt: time.Now(), secrets: map[string]string{"API_KEY": "new"}}
 			recorder := record.NewFakeRecorder(10)
 			reconciler := testReconciler(k8sClient, scheme, phase, t.TempDir())
-			reconciler.Recorder = recorder
+			reconciler.RefusalRecorder = recorder
 			reconciler.CrossNamespaceFrom = ParseNamespaces(tt.allowFrom)
 
 			if _, err := reconciler.Reconcile(ctx, requestFor(ps)); err != nil {
@@ -387,7 +387,9 @@ func TestRefusedReferenceDoesNotBlockTheRest(t *testing.T) {
 	phase := &fakePhaseClient{updatedAt: time.Now(), secrets: map[string]string{"API_KEY": "secret"}}
 	recorder := record.NewFakeRecorder(10)
 	reconciler := testReconciler(k8sClient, scheme, phase, t.TempDir())
-	reconciler.Recorder = recorder
+	reconciler.RefusalRecorder = recorder
+	shared := record.NewFakeRecorder(10)
+	reconciler.Recorder = shared
 
 	for range 2 {
 		if _, err := reconciler.Reconcile(ctx, requestFor(ps)); err != nil {
@@ -405,6 +407,9 @@ func TestRefusedReferenceDoesNotBlockTheRest(t *testing.T) {
 	// The refusal is reported on every poll but must not force a full fetch each time.
 	if len(recorder.Events) != 2 {
 		t.Errorf("events = %d, want one per reconcile", len(recorder.Events))
+	}
+	if len(shared.Events) != 0 {
+		t.Error("refusals used the shared event source, where they crowd out other warnings")
 	}
 	if phase.getCalls != 1 {
 		t.Errorf("full fetches = %d, want 1", phase.getCalls)

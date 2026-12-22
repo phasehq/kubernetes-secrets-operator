@@ -54,6 +54,7 @@ func main() {
 
 	reconciler := phasecontroller.NewPhaseSecretReconciler(mgr.GetClient(), mgr.GetScheme())
 	reconciler.Recorder = mgr.GetEventRecorderFor("phase-secret-controller")
+	reconciler.RefusalRecorder = mgr.GetEventRecorderFor("phase-secret-namespace-check")
 	reconciler.MaxConcurrentReconciles = intEnv("PHASE_OPERATOR_MAX_CONCURRENT_RECONCILES", reconciler.MaxConcurrentReconciles)
 	crossNamespaceFrom := os.Getenv(phasecontroller.AllowCrossNamespaceFromEnv)
 	reconciler.CrossNamespaceFrom = phasecontroller.ParseNamespaces(crossNamespaceFrom)

@@ -251,7 +251,9 @@ helm repo update phase
 helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
 ```
 
-If you miss one, its Secrets are not deleted. They stop receiving updates until you make one of the changes above.
+Don't skip `image.tag`. A `latest` or v2 tag carried over from your last release or a values file can leave the old operator running.
+
+If you miss a `PhaseSecret`, its Secrets are not deleted. They stop receiving updates until you make one of the changes above.
 
 ### Upgrading from v1 to v3
 

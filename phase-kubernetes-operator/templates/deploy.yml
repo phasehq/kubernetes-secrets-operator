@@ -19,7 +19,7 @@ spec:
         runAsGroup: {{ .Values.securityContext.runAsGroup }}
       containers:
       - name: {{ .Chart.Name }}
-        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default (printf "v%s" .Chart.AppVersion) }}"
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         args:
           - --metrics-bind-address=:8080

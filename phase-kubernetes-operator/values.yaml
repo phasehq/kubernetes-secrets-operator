@@ -4,7 +4,8 @@
 
 image:
   repository: phasehq/kubernetes-operator
-  tag: latest
+  # Defaults to the chart's own version, so upgrading the chart always upgrades the operator.
+  tag: ""
   pullPolicy: IfNotPresent
 
 # Security context for the operator pod

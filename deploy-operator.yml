@@ -18,7 +18,7 @@ spec:
         runAsGroup: 65532
       containers:
       - name: phase-kubernetes-operator
-        image: phasehq/kubernetes-operator:latest
+        image: phasehq/kubernetes-operator:v3.0.0
         imagePullPolicy: IfNotPresent
         args:
           - --metrics-bind-address=:8080

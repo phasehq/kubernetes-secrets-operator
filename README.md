@@ -91,10 +91,10 @@ spec:
   # phaseAppId: "your-phase-app-id" # OPTIONAL - use an exact app ID instead of name matching
   phaseAppEnv: "prod" # OPTIONAL - The Phase application environment to fetch secrets from
   phaseAppEnvPath: "/" # OPTIONAL - Folder path to fetch from
-  phaseAppEnvTag: "backend" # OPTIONAL - Tag filter
+  # phaseAppEnvTag: "backend" # OPTIONAL - only sync secrets with this tag
   phaseHost: "https://console.phase.dev" # OPTIONAL - URL of the Phase Console instance
   pollingInterval: 60 # OPTIONAL - Minimum 5 seconds
-  redeployLabelSelector: "app=my-application" # OPTIONAL - narrow Deployment scans for auto-redeploy
+  # redeployLabelSelector: "app=my-application" # OPTIONAL - narrow Deployment scans for auto-redeploy
   authentication:
     serviceToken:
       serviceTokenSecretReference:
@@ -296,7 +296,7 @@ done
 - Changing immutable Secret fields such as `type` may require manually deleting and recreating the Secret.
 - `template.metadata` labels/annotations are merged into existing Secret metadata. Removing a key from the CR does not remove it from an existing Secret.
 - `type: base64` expects a base64 value in Phase and preserves the workload-facing Kubernetes Secret payload.
-- Unresolved `${...}` references are synced as-is by design.
+- An unresolved `${...}` reference stops the sync by default, and existing Secrets are left untouched. Set `onSecretReferenceError: Warn` to sync it as-is.
 - Auto-redeploy requires `secrets.phase.dev/redeploy`, an `envFrom.secretRef` match, and a changed managed Secret.
 - The operator can write Secrets in every namespace, so a `PhaseSecret` is confined to its own namespace unless a cluster admin allows more. Auto-redeploy always scans Deployments in the `PhaseSecret` namespace only.
 

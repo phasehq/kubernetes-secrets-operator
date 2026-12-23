@@ -1,0 +1,8 @@
+{{- if .Release.IsUpgrade }}
+Since v3, a PhaseSecret can only use Secrets in its own namespace by default.
+In a minute, check that nothing is reported. This should find no resources:
+
+  kubectl get events -A --field-selector involvedObject.kind=PhaseSecret,type=Warning
+
+If it does, see https://docs.phase.dev/integrations/platforms/kubernetes?operator-install=upgrade-v2
+{{- end -}}

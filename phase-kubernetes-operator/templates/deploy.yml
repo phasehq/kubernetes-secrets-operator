@@ -44,5 +44,5 @@ spec:
         env:
           {{- range $key, $value := .Values.operator.env }}
           - name: {{ $key }}
-            value: {{ $value | quote }}
+            value: {{ join "," $value | quote }}
           {{- end }}

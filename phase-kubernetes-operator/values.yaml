@@ -4,7 +4,7 @@
 
 image:
   repository: phasehq/kubernetes-operator
-  # Defaults to the chart's own version, so upgrading the chart always upgrades the operator.
+  # Leave empty to run the version this chart was released with.
   tag: ""
   pullPolicy: IfNotPresent
 

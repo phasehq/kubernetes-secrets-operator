@@ -45,7 +45,7 @@ helm repo add phase https://helm.phase.dev && helm repo update
 Install the Phase Secrets Operator:
 
 ```fish
-helm install phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v2.0.2
+helm install phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
 ```
 
     It's best practice to specify the version in production environments to avoid
@@ -91,10 +91,10 @@ spec:
   # phaseAppId: "your-phase-app-id" # OPTIONAL - use an exact app ID instead of name matching
   phaseAppEnv: "prod" # OPTIONAL - The Phase application environment to fetch secrets from
   phaseAppEnvPath: "/" # OPTIONAL - Folder path to fetch from
-  phaseAppEnvTag: "backend" # OPTIONAL - Tag filter
+  # phaseAppEnvTag: "backend" # OPTIONAL - only sync secrets with this tag
   phaseHost: "https://console.phase.dev" # OPTIONAL - URL of the Phase Console instance
   pollingInterval: 60 # OPTIONAL - Minimum 5 seconds
-  redeployLabelSelector: "app=my-application" # OPTIONAL - narrow Deployment scans for auto-redeploy
+  # redeployLabelSelector: "app=my-application" # OPTIONAL - narrow Deployment scans for auto-redeploy
   authentication:
     serviceToken:
       serviceTokenSecretReference:
@@ -138,6 +138,21 @@ kubectl get secret my-application-secret -o yaml
 
 ## Configuration Notes
 
+### Namespaces
+
+A `PhaseSecret` can only reference Secrets in its own namespace. This applies to the service token it reads and to the managed Secrets it writes. Any other `secretNamespace` is refused, and the refusal is reported as a `CrossNamespaceReferenceDenied` event on the `PhaseSecret`. The operator itself can run in any namespace.
+
+To manage Secrets for several namespaces from one place, list the namespace your `PhaseSecret` resources live in:
+
+```yaml
+operator:
+  env:
+    PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM: "platform" # separate several with spaces or commas, "*" for all
+```
+
+> [!WARNING]
+> Anyone who can create or edit a `PhaseSecret` in a listed namespace can use and overwrite Secrets in every namespace. Only list namespaces that are restricted to cluster admins.
+
 ### Exact App Selection
 
 Use `phaseAppId` when you want to avoid partial-name matching:
@@ -154,6 +169,8 @@ If both `phaseApp` and `phaseAppId` are set, `phaseAppId` takes precedence.
 You can pass labels and annotations through to each managed Kubernetes Secret:
 
 ```yaml
+metadata:
+  namespace: argocd
 spec:
   managedSecretReferences:
     - secretName: "argocd-cluster"
@@ -209,21 +226,57 @@ operator:
     PHASE_OPERATOR_HTTP_RETRIES: "5"
     PHASE_OPERATOR_HTTP_BACKOFF: "1"
     PHASE_OPERATOR_MAX_CONCURRENT_RECONCILES: "4"
+    PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM: ""
 ```
 
-### Upgrading from v1 to v2
+### Upgrading from v2 to v3
 
-Helm does not upgrade CRDs automatically. Apply the v2 CRD from the chart `crds/` directory before upgrading:
+v3 has one breaking change: a `PhaseSecret` can no longer reference Secrets in other namespaces by default (see [Namespaces](#namespaces)). List the `PhaseSecret` resources that do:
 
 ```fish
-kubectl apply -f https://raw.githubusercontent.com/phasehq/kubernetes-secrets-operator/v2.0.2/phase-kubernetes-operator/crds/crd-template.yaml
+kubectl get phasesecrets.secrets.phase.dev -A --no-headers \
+  -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,TOKEN:.spec.authentication.serviceToken.serviceTokenSecretReference.secretNamespace,SECRETS:.spec.managedSecretReferences[*].secretNamespace' |
+awk '{ n = split($3 "," $4, ref, ","); for (i = 1; i <= n; i++) if (ref[i] !~ /^(<none>)?$/ && ref[i] != $1) { print; next } }'
+```
+
+If it prints nothing, upgrade without any changes. For each `PhaseSecret` it prints, do one of the following:
+
+- **Use one namespace (recommended).** Put a service token Secret and a `PhaseSecret` in each namespace it writes to, and point `secretNamespace` to that namespace. If the old `PhaseSecret` was in another namespace, delete it. You can do this on v2, before you upgrade, and the synced Secrets stay in place throughout. Give each namespace a token that can only read the apps it needs, not a copy of a shared one.
+- **Allow its namespace**, if only cluster admins can create `PhaseSecret` resources there. Leave it as it is, and pass `--set "operator.env.PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM=<namespace>"` when you upgrade. Separate several with spaces.
+
+Can't change everything first? Allow the namespaces for now, make the changes on v3, then upgrade once more with the setting empty (nothing after the `=`). Until then, those namespaces are as open as on v2.
+
+Then upgrade the release:
+
+```fish
+helm repo update phase
+helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --reset-then-reuse-values --set image.tag=v3.0.0
+```
+
+- `--reset-then-reuse-values` keeps the values you set before, on this upgrade and on later ones. It needs Helm 3.14 or newer. On older versions, leave it out and pass all your values again, every time you upgrade.
+- Don't skip `image.tag`. A `latest` or v2 tag carried over from your last release or a values file can leave the old operator running.
+
+If you miss a `PhaseSecret`, its Secrets are not deleted. They stop receiving updates until you make one of the changes above. A minute after the upgrade, this should find nothing:
+
+```fish
+kubectl get events -A --field-selector involvedObject.kind=PhaseSecret,type=Warning
+```
+
+### Upgrading from v1 to v3
+
+First list the `PhaseSecret` resources that use other namespaces, as described in [Upgrading from v2 to v3](#upgrading-from-v2-to-v3). If there are any, allow their namespaces when you upgrade, and make the changes on v3. Don't make them on v1, which can only run a limited number of `PhaseSecret` resources at a time.
+
+Helm does not upgrade CRDs automatically. Apply the v3 CRD from the chart `crds/` directory before upgrading:
+
+```fish
+kubectl apply -f https://raw.githubusercontent.com/phasehq/kubernetes-secrets-operator/v3.0.0/phase-kubernetes-operator/crds/crd-template.yaml
 ```
 
 Upgrade the release:
 
 ```fish
 helm repo update phase
-helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v2.0.2
+helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --reset-then-reuse-values --set image.tag=v3.0.0
 ```
 
 Existing managed Secrets are preserved and the Go operator performs one full resync on startup. Existing v1 `PhaseSecret` resources may still have the legacy Kopf finalizer; remove it once after upgrading so future deletes do not hang:
@@ -243,9 +296,9 @@ done
 - Changing immutable Secret fields such as `type` may require manually deleting and recreating the Secret.
 - `template.metadata` labels/annotations are merged into existing Secret metadata. Removing a key from the CR does not remove it from an existing Secret.
 - `type: base64` expects a base64 value in Phase and preserves the workload-facing Kubernetes Secret payload.
-- Unresolved `${...}` references are synced as-is by design.
+- An unresolved `${...}` reference stops the sync by default, and existing Secrets are left untouched. Set `onSecretReferenceError: Warn` to sync it as-is.
 - Auto-redeploy requires `secrets.phase.dev/redeploy`, an `envFrom.secretRef` match, and a changed managed Secret.
-- Service token and managed Secret namespaces are explicit; auto-redeploy scans Deployments in the `PhaseSecret` namespace.
+- The operator can write Secrets in every namespace, so a `PhaseSecret` is confined to its own namespace unless a cluster admin allows more. Auto-redeploy always scans Deployments in the `PhaseSecret` namespace only.
 
 ## Development:
 

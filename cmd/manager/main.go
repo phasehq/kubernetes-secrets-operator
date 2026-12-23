@@ -54,7 +54,10 @@ func main() {
 
 	reconciler := phasecontroller.NewPhaseSecretReconciler(mgr.GetClient(), mgr.GetScheme())
 	reconciler.Recorder = mgr.GetEventRecorderFor("phase-secret-controller")
+	reconciler.RefusalRecorder = mgr.GetEventRecorderFor("phase-secret-namespace-check")
 	reconciler.MaxConcurrentReconciles = intEnv("PHASE_OPERATOR_MAX_CONCURRENT_RECONCILES", reconciler.MaxConcurrentReconciles)
+	crossNamespaceFrom := os.Getenv(phasecontroller.AllowCrossNamespaceFromEnv)
+	reconciler.CrossNamespaceFrom = phasecontroller.ParseNamespaces(crossNamespaceFrom)
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "unable to create PhaseSecret controller")
 		os.Exit(1)
@@ -69,7 +72,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctrl.Log.Info("starting phase kubernetes operator")
+	ctrl.Log.Info("starting phase kubernetes operator", "allowCrossNamespaceFrom", crossNamespaceFrom)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		ctrl.Log.Error(err, "problem running manager")
 		os.Exit(1)

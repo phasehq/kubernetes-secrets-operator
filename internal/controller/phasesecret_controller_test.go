@@ -27,13 +27,14 @@ import (
 type fakePhaseClient struct {
 	updatedAt time.Time
 	secrets   map[string]string
+	metaErr   error
 	metaCalls int
 	getCalls  int
 }
 
 func (f *fakePhaseClient) EnvironmentUpdatedAt(context.Context, string, string, string, string, string) (time.Time, error) {
 	f.metaCalls++
-	return f.updatedAt, nil
+	return f.updatedAt, f.metaErr
 }
 
 func (f *fakePhaseClient) GetSecrets(context.Context, string, string, string, string, string, string, string, bool) (map[string]string, error) {
@@ -364,13 +365,20 @@ func TestCrossNamespaceReferences(t *testing.T) {
 			if phase.metaCalls != 0 || phase.getCalls != 0 {
 				t.Errorf("Phase was called for a refused reference: meta:%d get:%d", phase.metaCalls, phase.getCalls)
 			}
-			select {
-			case event := <-recorder.Events:
-				if !strings.Contains(event, "CrossNamespaceReferenceDenied") {
-					t.Errorf("event = %q, want CrossNamespaceReferenceDenied", event)
+			if len(recorder.Events) != 1 {
+				t.Fatalf("events = %d, want one that covers every refused reference", len(recorder.Events))
+			}
+			event := <-recorder.Events
+			for _, ref := range []types.NamespacedName{
+				{Namespace: tt.tokenNamespace, Name: "phase-service-token"},
+				{Namespace: tt.targetNamespace, Name: "managed"},
+			} {
+				if named, refused := strings.Contains(event, ref.String()), ref.Namespace != ps.Namespace; named != refused {
+					t.Errorf("event = %q, names %s = %t, want %t", event, ref, named, refused)
 				}
-			default:
-				t.Error("no event was recorded for the refused reference")
+			}
+			if !strings.Contains(event, "CrossNamespaceReferenceDenied") {
+				t.Errorf("event = %q, want CrossNamespaceReferenceDenied", event)
 			}
 		})
 	}
@@ -413,6 +421,45 @@ func TestRefusedReferenceDoesNotBlockTheRest(t *testing.T) {
 	}
 	if phase.getCalls != 1 {
 		t.Errorf("full fetches = %d, want 1", phase.getCalls)
+	}
+}
+
+func TestFailuresBeforeSyncAreReported(t *testing.T) {
+	noKey := tokenSecret("app-a", "phase-service-token")
+	noKey.Data = nil
+	tests := []struct {
+		name    string
+		token   *corev1.Secret
+		metaErr error
+		want    string
+	}{
+		{name: "token Secret missing", token: tokenSecret("app-a", "other"), want: "ServiceTokenFailed"},
+		{name: "token key missing", token: noKey, want: "ServiceTokenFailed"},
+		{name: "Phase lookup fails", token: tokenSecret("app-a", "phase-service-token"), metaErr: errors.New("answer from phaseHost"), want: "FetchFailed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheme := testScheme(t)
+			ps := testPhaseSecret()
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&ps, tt.token).Build()
+			recorder := record.NewFakeRecorder(10)
+			reconciler := testReconciler(k8sClient, scheme, &fakePhaseClient{metaErr: tt.metaErr}, t.TempDir())
+			reconciler.Recorder = recorder
+
+			if _, err := reconciler.Reconcile(context.Background(), requestFor(ps)); err != nil {
+				t.Fatalf("Reconcile() error = %v", err)
+			}
+			if len(recorder.Events) != 1 {
+				t.Fatalf("events = %d, want 1", len(recorder.Events))
+			}
+			event := <-recorder.Events
+			if !strings.Contains(event, tt.want) {
+				t.Errorf("event = %q, want %s", event, tt.want)
+			}
+			if tt.metaErr != nil && strings.Contains(event, tt.metaErr.Error()) {
+				t.Errorf("event = %q, repeats what phaseHost answered", event)
+			}
+		})
 	}
 }
 

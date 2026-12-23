@@ -96,23 +96,35 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	requeueAfter := r.requeueAfter(pollingInterval(ps.Spec.PollingInterval))
 	result := ctrl.Result{RequeueAfter: requeueAfter}
 
-	// Drop refused references up front. This runs on every poll, so a refusal stays visible
-	// in the PhaseSecret's events, and it does not hold back the sync checkpoint below.
+	// Drop refused references up front, before reading any Secret, so that a refusal reveals
+	// nothing about it. This runs on every poll, so a refusal stays visible in the
+	// PhaseSecret's events, and it does not hold back the sync checkpoint below.
+	tokenRef := serviceTokenRef(&ps)
+	tokenAllowed := r.mayReference(&ps, tokenRef.Namespace)
+	var refused []string
+	if !tokenAllowed {
+		refused = append(refused, tokenRef.String()+" (the service token, so nothing is synced)")
+	}
 	refs := make([]phasev1.ManagedSecretReference, 0, len(ps.Spec.ManagedSecretReferences))
 	for _, ref := range ps.Spec.ManagedSecretReferences {
-		if err := r.checkNamespace(&ps, ref.SecretNamespace, ref.SecretName); err != nil {
-			logger.Error(err, "skipping managed secret")
+		if !r.mayReference(&ps, ref.SecretNamespace) {
+			refused = append(refused, ref.SecretNamespace+"/"+ref.SecretName)
 			continue
 		}
 		refs = append(refs, ref)
 	}
-
-	token, err := r.serviceToken(ctx, &ps)
-	if err != nil {
-		logger.Error(err, "failed to read service token secret")
+	if len(refused) > 0 {
+		logger.Info("refusing Secrets in other namespaces", "refused", refused)
+		r.emitRefusal(&ps, refused)
+	}
+	if !tokenAllowed || len(refs) == 0 {
 		return result, nil
 	}
-	if len(refs) == 0 {
+
+	token, err := r.serviceToken(ctx, tokenRef)
+	if err != nil {
+		logger.Error(err, "failed to read service token secret")
+		r.emitWarning(&ps, "ServiceTokenFailed", err.Error())
 		return result, nil
 	}
 
@@ -120,6 +132,8 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	updatedAt, err := r.Phase.EnvironmentUpdatedAt(ctx, token, effective.phaseHost, effective.phaseApp, effective.phaseAppID, effective.phaseAppEnv)
 	if err != nil {
 		logger.Error(err, "failed to fetch Phase environment metadata")
+		// phaseHost can be any address the operator can reach, so don't report its answer.
+		r.emitWarning(&ps, "FetchFailed", "could not look up the app and environment in Phase; check the service token, phaseHost, phaseApp and phaseAppEnv. The operator log has the exact error")
 		return result, nil
 	}
 
@@ -226,20 +240,21 @@ func (r *PhaseSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	return result, nil
 }
 
-// checkNamespace refuses a Secret outside the PhaseSecret's own namespace, unless that
-// namespace is listed in CrossNamespaceFrom. The operator's RBAC spans the cluster, so this
-// is what keeps a PhaseSecret within the reach of whoever created it. Call it before
-// touching the Secret, so that a refusal reveals nothing about it.
-func (r *PhaseSecretReconciler) checkNamespace(ps *phasev1.PhaseSecret, namespace, name string) error {
-	if namespace == "" || namespace == ps.Namespace || r.CrossNamespaceFrom[ps.Namespace] || r.CrossNamespaceFrom["*"] {
-		return nil
-	}
-	err := fmt.Errorf("refusing Secret %s/%s: a PhaseSecret can only reference Secrets in its own namespace (%s) unless that namespace is listed in %s",
-		namespace, name, ps.Namespace, AllowCrossNamespaceFromEnv)
+// mayReference reports whether a PhaseSecret may use Secrets in the given namespace: only its
+// own, unless that is listed in CrossNamespaceFrom. The operator's RBAC spans the cluster, so
+// this is what keeps a PhaseSecret within the reach of whoever created it.
+func (r *PhaseSecretReconciler) mayReference(ps *phasev1.PhaseSecret, namespace string) bool {
+	return namespace == "" || namespace == ps.Namespace || r.CrossNamespaceFrom[ps.Namespace] || r.CrossNamespaceFrom["*"]
+}
+
+// emitRefusal reports all refused references in one event, since Kubernetes rate limits
+// repeated events and would let all but the first expire.
+func (r *PhaseSecretReconciler) emitRefusal(ps *phasev1.PhaseSecret, refused []string) {
 	if r.RefusalRecorder != nil {
-		r.RefusalRecorder.Event(ps, corev1.EventTypeWarning, "CrossNamespaceReferenceDenied", err.Error())
+		r.RefusalRecorder.Eventf(ps, corev1.EventTypeWarning, "CrossNamespaceReferenceDenied",
+			"refusing Secrets in other namespaces: %s. A PhaseSecret in namespace %q can only reference Secrets there, unless %q is listed in %s",
+			strings.Join(refused, ", "), ps.Namespace, ps.Namespace, AllowCrossNamespaceFromEnv)
 	}
-	return err
 }
 
 // ParseNamespaces parses a comma- or space-separated list of namespaces.
@@ -280,31 +295,30 @@ func unresolvedReferenceKeys(secrets map[string]string) []string {
 	return keys
 }
 
-func (r *PhaseSecretReconciler) serviceToken(ctx context.Context, ps *phasev1.PhaseSecret) (string, error) {
-	name := defaultServiceTokenName
-	namespace := ps.Namespace
+func serviceTokenRef(ps *phasev1.PhaseSecret) types.NamespacedName {
+	key := types.NamespacedName{Namespace: ps.Namespace, Name: defaultServiceTokenName}
 	if ps.Spec.Authentication != nil &&
 		ps.Spec.Authentication.ServiceToken != nil &&
 		ps.Spec.Authentication.ServiceToken.ServiceTokenSecretReference != nil {
 		ref := ps.Spec.Authentication.ServiceToken.ServiceTokenSecretReference
 		if ref.SecretName != "" {
-			name = ref.SecretName
+			key.Name = ref.SecretName
 		}
 		if ref.SecretNamespace != "" {
-			namespace = ref.SecretNamespace
+			key.Namespace = ref.SecretNamespace
 		}
 	}
-	if err := r.checkNamespace(ps, namespace, name); err != nil {
-		return "", err
-	}
+	return key
+}
 
+func (r *PhaseSecretReconciler) serviceToken(ctx context.Context, key types.NamespacedName) (string, error) {
 	var secret corev1.Secret
-	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, &secret); err != nil {
-		return "", err
+	if err := r.Get(ctx, key, &secret); err != nil {
+		return "", fmt.Errorf("read service token secret %s: %w", key, err)
 	}
 	token, ok := secret.Data[serviceTokenSecretDataKey]
 	if !ok {
-		return "", fmt.Errorf("service token secret %s/%s is missing data key %q", namespace, name, serviceTokenSecretDataKey)
+		return "", fmt.Errorf("service token secret %s is missing data key %q", key, serviceTokenSecretDataKey)
 	}
 	return string(token), nil
 }

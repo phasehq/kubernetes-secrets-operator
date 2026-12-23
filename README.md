@@ -236,28 +236,35 @@ v3 has one breaking change: a `PhaseSecret` can no longer reference Secrets in o
 ```fish
 kubectl get phasesecrets.secrets.phase.dev -A --no-headers \
   -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,TOKEN:.spec.authentication.serviceToken.serviceTokenSecretReference.secretNamespace,SECRETS:.spec.managedSecretReferences[*].secretNamespace' |
-awk '{ n = split($3 "," $4, ref, ","); for (i = 1; i <= n; i++) if (ref[i] != "<none>" && ref[i] != $1) { print; next } }'
+awk '{ n = split($3 "," $4, ref, ","); for (i = 1; i <= n; i++) if (ref[i] !~ /^(<none>)?$/ && ref[i] != $1) { print; next } }'
 ```
 
 If it prints nothing, upgrade without any changes. For each `PhaseSecret` it prints, do one of the following:
 
-- **Use one namespace (recommended).** Create the service token Secret and the `PhaseSecret` in the namespace of the Secret it writes, point `secretNamespace` to it, then delete the old `PhaseSecret`. If it writes to several namespaces, create one `PhaseSecret` in each. You can do this on v2, before you upgrade, and the synced Secrets stay in place throughout.
-- **Allow its namespace.** Leave it as it is, and pass `--set operator.env.PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM=<namespace>` when you upgrade.
+- **Use one namespace (recommended).** Put a service token Secret and a `PhaseSecret` in each namespace it writes to, and point `secretNamespace` to that namespace. If the old `PhaseSecret` was in another namespace, delete it. You can do this on v2, before you upgrade, and the synced Secrets stay in place throughout. Give each namespace a token that can only read the apps it needs, not a copy of a shared one.
+- **Allow its namespace**, if only cluster admins can create `PhaseSecret` resources there. Leave it as it is, and pass `--set "operator.env.PHASE_OPERATOR_ALLOW_CROSS_NAMESPACE_FROM=<namespace>"` when you upgrade. Separate several with spaces.
+
+Can't change everything first? Allow the namespaces for now, make the changes on v3, then upgrade once more with the setting empty (nothing after the `=`). Until then, those namespaces are as open as on v2.
 
 Then upgrade the release:
 
 ```fish
 helm repo update phase
-helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
+helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --reset-then-reuse-values --set image.tag=v3.0.0
 ```
 
-Don't skip `image.tag`. A `latest` or v2 tag carried over from your last release or a values file can leave the old operator running.
+- `--reset-then-reuse-values` keeps the values you set before, on this upgrade and on later ones. It needs Helm 3.14 or newer. On older versions, leave it out and pass all your values again, every time you upgrade.
+- Don't skip `image.tag`. A `latest` or v2 tag carried over from your last release or a values file can leave the old operator running.
 
-If you miss a `PhaseSecret`, its Secrets are not deleted. They stop receiving updates until you make one of the changes above.
+If you miss a `PhaseSecret`, its Secrets are not deleted. They stop receiving updates until you make one of the changes above. A minute after the upgrade, this should find nothing:
+
+```fish
+kubectl get events -A --field-selector involvedObject.kind=PhaseSecret,type=Warning
+```
 
 ### Upgrading from v1 to v3
 
-First check for `PhaseSecret` resources that use other namespaces, as described in [Upgrading from v2 to v3](#upgrading-from-v2-to-v3). The same steps work on v1.
+First list the `PhaseSecret` resources that use other namespaces, as described in [Upgrading from v2 to v3](#upgrading-from-v2-to-v3). If there are any, allow their namespaces when you upgrade, and make the changes on v3. Don't make them on v1, which can only run a limited number of `PhaseSecret` resources at a time.
 
 Helm does not upgrade CRDs automatically. Apply the v3 CRD from the chart `crds/` directory before upgrading:
 
@@ -269,7 +276,7 @@ Upgrade the release:
 
 ```fish
 helm repo update phase
-helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --set image.tag=v3.0.0
+helm upgrade phase-secrets-operator phase/phase-kubernetes-operator --reset-then-reuse-values --set image.tag=v3.0.0
 ```
 
 Existing managed Secrets are preserved and the Go operator performs one full resync on startup. Existing v1 `PhaseSecret` resources may still have the legacy Kopf finalizer; remove it once after upgrading so future deletes do not hang:

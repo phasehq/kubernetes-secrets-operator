@@ -147,17 +147,27 @@ Produces env entries like: SECRET_KEY_FILE=/etc/phase/secrets/SECRET_KEY
 {{- end -}}
 
 {{/*
-Direct env vars via secretKeyRef (optional).
-Usage: {{ include "phase.secretDirectEnvVars" (dict "keys" .Values.secretConfigs.backend "secretName" .Values.phaseSecrets) }}
+Direct env vars via secretKeyRef (optional), followed by extraEnv.
+A key that extraEnv also sets is skipped: Kubernetes rejects an upgrade that lists a name twice.
+Usage: {{ include "phase.secretDirectEnvVars" (dict "keys" .Values.secretConfigs.backend "secretName" .Values.phaseSecrets "extraEnv" .Values.app.backend.extraEnv) }}
 */}}
 {{- define "phase.secretDirectEnvVars" -}}
+{{- $extra := dict }}
+{{- range .extraEnv }}
+{{- $_ := set $extra .name true }}
+{{- end }}
 {{- range .keys }}
+{{- if not (hasKey $extra .) }}
 - name: {{ . }}
   valueFrom:
     secretKeyRef:
       name: {{ $.secretName }}
       key: {{ . }}
       optional: true
+{{- end }}
+{{- end }}
+{{- with .extraEnv }}
+{{ toYaml . }}
 {{- end }}
 {{- end -}}
 

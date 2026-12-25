@@ -67,10 +67,22 @@ certManager:
   issuerKind: ""
 
 app:
+  # Use `extraEnv` to set an env var the chart doesn't list yet, as standard
+  # Kubernetes env entries. An entry replaces a `secretConfigs` key of the same
+  # name, but can't repeat a name the templates hard-code, such as ALLOWED_HOSTS.
+  #   extraEnv:
+  #     - name: SOME_SETTING
+  #       value: "some value"
+  #     - name: SOME_SECRET
+  #       valueFrom:
+  #         secretKeyRef:
+  #           name: phase-console-secret
+  #           key: SOME_SECRET
   frontend:
     image:
       pullPolicy: IfNotPresent
     replicaCount: 1
+    extraEnv: []
     service:
       type: ClusterIP
       port: 3000
@@ -107,6 +119,7 @@ app:
     gunicornWorkers: ""
     # Rate limit for API requests (e.g. "100/minute")
     rateLimitDefault: ""
+    extraEnv: []
     resources:
       requests:
         cpu: 500m
@@ -119,6 +132,7 @@ app:
     image:
       pullPolicy: IfNotPresent
     replicaCount: 1
+    extraEnv: []
     resources:
       requests:
         cpu: 500m
@@ -260,6 +274,8 @@ podDisruptionBudget:
 # Keys in `secrets` are mounted as files at /etc/phase/secrets/<KEY>
 # and exposed via <KEY>_FILE env vars (get_secret() pattern).
 # All keys use optional: true so missing keys are silently ignored.
+# Setting a list in your own values replaces the whole list below. To add one
+# env var, use `app.<component>.extraEnv` instead.
 secrets:
   backend:
     - SECRET_KEY

@@ -3,7 +3,7 @@ name: phase
 icon: https://phase.dev/apple-touch-icon.png
 description: A Helm chart for deploying the Phase Secrets Manager 
 type: application
-version: 1.0.2
+version: 1.1.0
 keywords:
   - phase
   - deployment

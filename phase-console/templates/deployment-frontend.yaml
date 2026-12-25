@@ -44,7 +44,7 @@ spec:
         - name: NEXT_PUBLIC_NEXTAUTH_PROVIDERS
           value: "$(SSO_PROVIDERS)"
         {{- include "phase.secretFileEnvVars" (dict "keys" .Values.secrets.frontend) | nindent 8 }}
-        {{- include "phase.secretDirectEnvVars" (dict "keys" .Values.secretConfigs.frontend "secretName" .Values.phaseSecrets) | nindent 8 }}
+        {{- include "phase.secretDirectEnvVars" (dict "keys" .Values.secretConfigs.frontend "secretName" .Values.phaseSecrets "extraEnv" .Values.app.frontend.extraEnv) | nindent 8 }}
         volumeMounts:
         {{- include "phase.secretVolumeMounts" . | nindent 8 }}
         {{- if .Values.app.frontend.readinessProbe.enabled }}

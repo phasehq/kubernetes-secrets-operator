@@ -1,0 +1,146 @@
+suite: Extra env vars
+templates:
+  - deployment-backend.yaml
+  - deployment-frontend.yaml
+  - deployment-worker.yaml
+tests:
+  - it: backend should render its own extraEnv
+    template: deployment-backend.yaml
+    set:
+      phaseSecrets: test-secret
+      app.backend.extraEnv:
+        - name: PLAIN_SETTING
+          value: "12"
+        - name: SECRET_SETTING
+          valueFrom:
+            secretKeyRef:
+              name: other-secret
+              key: SECRET_SETTING
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PLAIN_SETTING
+            value: "12"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECRET_SETTING
+            valueFrom:
+              secretKeyRef:
+                name: other-secret
+                key: SECRET_SETTING
+
+  - it: frontend should render its own extraEnv
+    template: deployment-frontend.yaml
+    set:
+      phaseSecrets: test-secret
+      app.frontend.extraEnv:
+        - name: PLAIN_SETTING
+          value: "12"
+        - name: SECRET_SETTING
+          valueFrom:
+            secretKeyRef:
+              name: other-secret
+              key: SECRET_SETTING
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PLAIN_SETTING
+            value: "12"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECRET_SETTING
+            valueFrom:
+              secretKeyRef:
+                name: other-secret
+                key: SECRET_SETTING
+
+  - it: worker should render its own extraEnv
+    template: deployment-worker.yaml
+    set:
+      phaseSecrets: test-secret
+      app.worker.extraEnv:
+        - name: PLAIN_SETTING
+          value: "12"
+        - name: SECRET_SETTING
+          valueFrom:
+            secretKeyRef:
+              name: other-secret
+              key: SECRET_SETTING
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PLAIN_SETTING
+            value: "12"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SECRET_SETTING
+            valueFrom:
+              secretKeyRef:
+                name: other-secret
+                key: SECRET_SETTING
+
+  - it: extraEnv should keep the default keys and stay out of the other containers
+    set:
+      phaseSecrets: test-secret
+      app.worker.extraEnv:
+        - name: WORKER_ONLY
+          value: "1"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: AWS_INTEGRATION_ACCESS_KEY_ID
+          any: true
+        template: deployment-worker.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_ONLY
+          any: true
+        template: deployment-backend.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: WORKER_ONLY
+          any: true
+        template: deployment-frontend.yaml
+
+  # Helm can't upgrade a release that lists an env var twice, so a key set in
+  # extraEnv must not break when a later chart version adds it to secretConfigs.
+  - it: extraEnv should replace a secretConfigs key of the same name
+    template: deployment-backend.yaml
+    set:
+      phaseSecrets: test-secret
+      secretConfigs.backend: [FIRST, SESSION_LIFETIME_HOURS, LAST]
+      app.backend.extraEnv:
+        - name: SESSION_LIFETIME_HOURS
+          value: "12"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_LIFETIME_HOURS
+            value: "12"
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SESSION_LIFETIME_HOURS
+          any: true
+          count: 1
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: FIRST
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LAST
+          any: true

@@ -67,7 +67,7 @@ spec:
         - name: SESSION_COOKIE_DOMAIN
           value: "$(HOST)"
         {{- include "phase.secretFileEnvVars" (dict "keys" .Values.secrets.worker) | nindent 8 }}
-        {{- include "phase.secretDirectEnvVars" (dict "keys" .Values.secretConfigs.worker "secretName" .Values.phaseSecrets) | nindent 8 }}
+        {{- include "phase.secretDirectEnvVars" (dict "keys" .Values.secretConfigs.worker "secretName" .Values.phaseSecrets "extraEnv" .Values.app.worker.extraEnv) | nindent 8 }}
         volumeMounts:
         {{- include "phase.secretVolumeMounts" . | nindent 8 }}
         resources:
